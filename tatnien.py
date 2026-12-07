@@ -4,7 +4,6 @@ import requests
 import html
 import re
 from datetime import datetime
-from streamlit_autorefresh import st_autorefresh
 from celebrations import new_milestones, render_celebration
 
 st.set_page_config(page_title="STNK - Mã Đáo Thành Công", page_icon="🐎", layout="wide")
@@ -132,9 +131,6 @@ def history_table_html(history):
 
 apply_show_theme()
 
-# Tự động refresh 1 phút / lần
-st_autorefresh(interval=60000, key="river_auto_fetch")
-
 st.subheader("Dashboard theo dõi vé")
 
 
@@ -169,25 +165,45 @@ def status_label(status_code):
     labels = {1: "Chưa bán", 2: "Tạm lock", 3: "Sold", 4: "Lock", 5: "Đang TT"}
     return labels.get(status_code, f"Lỗi ({status_code})")
 
-def get_data():
+def request_data(update=False):
+    """GET chỉ đọc KV; POST /refresh mới lấy số mới từ nguồn."""
     try:
-        response = requests.get(WORKER_URL, timeout=10)
+        if update:
+            response = requests.post(WORKER_URL.rstrip("/") + "/refresh", timeout=35)
+        else:
+            response = requests.get(WORKER_URL, timeout=10)
         response.raise_for_status()
         payload = response.json()
-        return payload if isinstance(payload, dict) else None
-    except:
+        if not isinstance(payload, dict) or "error" in payload:
+            return None
+        return payload
+    except (requests.RequestException, ValueError):
         return None
 
-data = get_data()
+# Giữ snapshot trong phiên; các thao tác trên trang không tự gọi lại Worker.
+if "manual_ticket_data" not in st.session_state:
+    st.session_state.manual_ticket_data = request_data()
+
+st.caption("Chế độ thủ công · Số liệu chỉ lấy mới khi bấm nút bên dưới.")
+if st.button("🔄 Cập nhật dữ liệu", type="primary"):
+    with st.spinner("Đang lấy dữ liệu mới…"):
+        updated_data = request_data(update=True)
+    if updated_data and "total_sold" in updated_data and "zones" in updated_data:
+        st.session_state.manual_ticket_data = updated_data
+        st.success("Đã cập nhật dữ liệu mới.")
+    else:
+        st.error("Chưa xác nhận được lần cập nhật. Dữ liệu đang hiển thị có thể là dữ liệu cũ; kiểm tra Worker/kết nối rồi thử lại sau một chút.")
+
+data = st.session_state.manual_ticket_data
 
 if not data:
-    st.error("Không kết nối được tới máy chủ Cloudflare. Vui lòng kiểm tra lại link.")
+    st.warning("Chưa đọc được dữ liệu đã lưu. Hãy kiểm tra kết nối hoặc bấm Cập nhật dữ liệu.")
 elif "message" in data:
-    st.warning("Đang chờ Cron Trigger lấy dữ liệu. Hãy đợi 1-2 phút nhé...")
+    st.warning("Chưa có dữ liệu đã lưu. Hãy bấm Cập nhật dữ liệu.")
 else:
     t_sold = data.get("total_sold", 0)
     t_avail = data.get("total_available", 0)
-    last_check = data.get("last_check", "N/A")
+    last_updated = data.get("last_updated") or "Chưa rõ (dữ liệu cũ)"
     history = data.get("history", [])
     zones = data.get("zones", [])
     sold_out_times = data.get("official_sold_out", {})
@@ -211,11 +227,12 @@ else:
     if "ALL_SHOW" in sold_out_times:
         so_str = sold_out_times["ALL_SHOW"]
         record_time = calc_soldout_minutes(so_str)
-        st.success(f"✦ SHOW ĐÃ SOLD OUT lúc {so_str} · {record_time} kể từ khi mở bán")
+        st.success(f"✦ PHÁT HIỆN SHOW SOLD OUT lúc {so_str} · {record_time} kể từ khi mở bán")
     else:
         st.info(f"⏳ **TRẠNG THÁI:** ĐANG BÁN ... (Giờ mở cửa: {OPENING_TIME_STR})")
 
-    st.markdown(f"**⏱ Lần kiểm tra Worker:** `{last_check}`")
+    st.markdown(f"**⏱ Lấy dữ liệu từ nguồn lần cuối:** `{last_updated}`")
+    st.caption("Giờ sold out là lúc phát hiện khi cập nhật; có thể trễ hơn giờ bán vé cuối.")
 
     col1, col2, col3 = st.columns(3)
     # Tự động cộng tổng toàn bộ số vé của tất cả các zone (không sót 1 vé nào)

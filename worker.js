@@ -176,7 +176,19 @@ export async function updateTicketData(env, now = Date.now()) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (request.method === "OPTIONS") return new Response(null, {status: 204, headers: {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, OPTIONS"}});
+    if (request.method === "OPTIONS") return new Response(null, {status: 204, headers: {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type"}});
+    // Manual update: only POST changes data. A normal GET only reads stored KV.
+    // Public endpoint: anyone with the URL can trigger it; do not store credentials here.
+    if (url.pathname === "/refresh") {
+      if (request.method !== "POST") return json({error: "Dùng POST để cập nhật dữ liệu."}, 405);
+      try {
+        const updated = await updateTicketData(env);
+        return json(updated);
+      } catch (e) {
+        console.error("Cập nhật thủ công thất bại; giữ dữ liệu cũ:", e.message);
+        return json({error: "Không cập nhật được dữ liệu. Dữ liệu đã lưu vẫn được giữ nguyên."}, 502);
+      }
+    }
     if (request.method !== "GET") return json({error: "Method not allowed"}, 405);
     if (url.pathname === "/debug") {
       try {const {text, contentType} = await sourceResponse(); return new Response(text, {headers: {"content-type": contentType, "Cache-Control": "no-store"}});}
@@ -184,7 +196,7 @@ export default {
     }
     try {
       const raw = await env.TICKET_KV.get(KV_KEY);
-      if (!raw) return json({message: "Đang chờ Cron lấy data lần đầu..."});
+      if (!raw) return json({message: "Chưa có dữ liệu. Hãy bấm Cập nhật dữ liệu trên app."});
       return json({...JSON.parse(raw), last_check: vnTime(Date.now())});
     } catch (e) {return json({error: "Không đọc được dữ liệu KV"}, 500);}
   },
